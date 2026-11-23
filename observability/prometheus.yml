@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+# Метрики приложения приходят push по OTLP из Collector, job = service.name,
+# instance = service.instance.id
+otlp:
+  promote_resource_attributes: [deployment.environment.name]
+
+scrape_configs:
+  # Глубина и неподтверждённые по каждой очереди. 5 с, чтобы была видна пила 160-200
+  - job_name: rabbitmq-queues
+    scrape_interval: 5s
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics]
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+  # Агрегаты узла, в том числе память брокера
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["rabbitmq:15692"]

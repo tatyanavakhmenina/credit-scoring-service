@@ -1,0 +1,48 @@
+data_dir: /var/lib/vector
+
+sources:
+  docker:
+    type: docker_logs
+    # Только контейнеры этого проекта, docker.sock смонтирован на чтение
+    include_labels: ["com.docker.compose.project=${COMPOSE_PROJECT_NAME}"]
+
+transforms:
+  parse:
+    type: remap
+    inputs: [docker]
+    source: |
+      service = .label."com.docker.compose.service"
+      container = .container_name
+      raw = .message
+      . = {"timestamp": .timestamp, "message": raw}
+      parsed, err = parse_json(raw)
+      if err == null && is_object(parsed) {
+        . = merge(., object!(parsed))
+        if !exists(.level) { .level = "INFO" }
+      } else {
+        # Сторонние сервисы (RabbitMQ, PostgreSQL) пишут текст, уровень ищем в строке
+        found, err = parse_regex(raw, r'\[(?P<level>debug|info|notice|warning|error|critical)\]')
+        .level = if err == null { upcase(found.level) } else { "INFO" }
+      }
+      .service = service
+      .container = container
+      .env = "${DEPLOY_ENV}"
+
+sinks:
+  victorialogs:
+    type: http
+    inputs: [parse]
+    # Потоки только по service, level, env: task_id и trace_id остаются полями записи
+    uri: "http://victorialogs:9428/insert/jsonline?_stream_fields=service,level,env&_msg_field=message&_time_field=timestamp"
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    compression: gzip
+    healthcheck:
+      enabled: false
+    # Хранилище недоступно - события копятся на диске, а не теряются сразу
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: block
