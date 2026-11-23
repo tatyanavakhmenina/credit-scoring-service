@@ -81,7 +81,9 @@ app = FastAPI(
 
 
 def _route_template(request: Request) -> str:
-    """Путь с параметрами вместо значений: task_id в лейбле дал бы ряд на задачу."""
+    """Путь с параметрами вместо значений: task_id в лейбле дал бы ряд на задачу"""
+    # scope["route"].path здесь без префикса роутера: /tasks/{task_id} вместо
+    # /api/v1/tasks/{task_id}, поэтому шаблон собирается из полного пути
     if "route" not in request.scope:
         return "unmatched"
     path = request.url.path
@@ -129,4 +131,5 @@ async def healthz():
 app.include_router(process_router)
 app.include_router(api_v1_router, prefix="/api/v1")
 app.include_router(tasks_router, prefix="/api/v1")
-FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz")
+# Пробы приходят каждые 10 с, трейс на каждую только засоряет Jaeger
+FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,api/v1/health")

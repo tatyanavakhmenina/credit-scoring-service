@@ -55,6 +55,7 @@ async def create_task(features: CreditFeatures, request: Request):
     except (QueueOverloadedError, TimeoutError, aiormq.exceptions.AMQPError) as e:
         trace.get_current_span().record_exception(e)
         raise _overloaded(type(e).__name__) from e
+    logger.info("task accepted")
     return TaskAccepted(task_id=message.task_id, status="PENDING")
 
 

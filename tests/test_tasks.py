@@ -55,3 +55,18 @@ def test_retry_after_is_time_to_drain_full_queue():
 def test_prefetch_defaults_to_concurrency():
     assert Settings(worker_concurrency=8, prefetch_count=None).effective_prefetch == 8
     assert Settings(prefetch_count=0).effective_prefetch == 0
+
+
+async def test_accepted_task_is_logged_with_task_id(
+    client, state, features, records, monkeypatch
+):
+    async def publish(_broker, _message, _settings):
+        pass
+
+    monkeypatch.setattr(tasks, "publish_task", publish)
+
+    response = await client.post("/api/v1/tasks", json=features)
+
+    (record,) = [r for r in records.records if r.getMessage() == "task accepted"]
+    assert record.task_id == response.json()["task_id"]
+    assert record.trace_id
