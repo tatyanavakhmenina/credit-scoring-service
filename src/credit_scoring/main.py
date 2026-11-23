@@ -9,7 +9,6 @@ from fastapi.concurrency import run_in_threadpool
 from faststream.rabbit import RabbitBroker
 from faststream.rabbit.opentelemetry import RabbitTelemetryMiddleware
 from opentelemetry import metrics
-from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from credit_scoring import __version__
@@ -55,7 +54,6 @@ async def _start_broker() -> RabbitBroker:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_telemetry(settings)
-    AsyncPGInstrumentor().instrument()
     app.state.pool = await _optional(
         "postgres", lambda: create_pool(settings.database_url)
     )

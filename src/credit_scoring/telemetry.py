@@ -1,6 +1,7 @@
 from opentelemetry import metrics, trace
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
 from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
@@ -72,6 +73,7 @@ def setup_telemetry(settings: Settings) -> None:
         )
     )
     SystemMetricsInstrumentor(config={"process.memory.usage": None}).instrument()
+    AsyncPGInstrumentor().instrument()
 
 
 def shutdown_telemetry() -> None:
