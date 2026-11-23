@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import aiormq
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 
 from credit_scoring.broker import QueueOverloadedError, publish_task
 from credit_scoring.config import settings
@@ -19,6 +19,11 @@ from credit_scoring.schemas import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+# Отдельный счётчик принятых и отклонённых задач: ряд гистограммы с кодом 503
+# появляется только с первым отказом, и rate() теряет первую пачку
+tasks_total = metrics.get_meter(__name__).create_counter(
+    "api.tasks", unit="{task}", description="POST /api/v1/tasks по результату"
+)
 
 
 def _overloaded(reason: str) -> HTTPException:
@@ -39,6 +44,7 @@ async def create_task(features: CreditFeatures, request: Request):
     pool = request.app.state.pool
     broker = request.app.state.broker
     if pool is None or broker is None:
+        tasks_total.add(1, {"result": "rejected"})
         raise _overloaded("dependencies unavailable")
 
     message = TaskMessage(
@@ -54,7 +60,9 @@ async def create_task(features: CreditFeatures, request: Request):
             await publish_task(broker, message, settings)
     except (QueueOverloadedError, TimeoutError, aiormq.exceptions.AMQPError) as e:
         trace.get_current_span().record_exception(e)
+        tasks_total.add(1, {"result": "rejected"})
         raise _overloaded(type(e).__name__) from e
+    tasks_total.add(1, {"result": "accepted"})
     logger.info("task accepted")
     return TaskAccepted(task_id=message.task_id, status="PENDING")
 

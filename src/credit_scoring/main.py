@@ -15,12 +15,17 @@ from credit_scoring import __version__
 from credit_scoring.api.process import router as process_router
 from credit_scoring.api.v1.endpoints import router as api_v1_router
 from credit_scoring.api.v1.tasks import router as tasks_router
+from credit_scoring.api.v1.tasks import tasks_total
 from credit_scoring.broker import declare_topology
 from credit_scoring.config import settings
 from credit_scoring.database import create_pool
 from credit_scoring.logging_config import configure_logging
 from credit_scoring.ml.model import load_model
-from credit_scoring.telemetry import setup_telemetry, shutdown_telemetry
+from credit_scoring.telemetry import (
+    export_zeros,
+    setup_telemetry,
+    shutdown_telemetry,
+)
 
 # До создания приложения, чтобы и строки старта uvicorn были в JSON
 configure_logging(settings.log_level)
@@ -54,6 +59,7 @@ async def _start_broker() -> RabbitBroker:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_telemetry(settings)
+    export_zeros(*((tasks_total, {"result": r}) for r in ("accepted", "rejected")))
     app.state.pool = await _optional(
         "postgres", lambda: create_pool(settings.database_url)
     )

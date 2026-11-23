@@ -21,7 +21,11 @@ from credit_scoring.logging_config import (
     log_context,
 )
 from credit_scoring.schemas import FEATURE_COLUMNS, CreditFeatures, TaskMessage
-from credit_scoring.telemetry import setup_telemetry, shutdown_telemetry
+from credit_scoring.telemetry import (
+    export_zeros,
+    setup_telemetry,
+    shutdown_telemetry,
+)
 
 logger = logging.getLogger("credit_scoring.source")
 tracer = trace.get_tracer(__name__)
@@ -121,6 +125,9 @@ async def run_source(cfg: Settings) -> None:
 
     published = rejected = 0
     backpressure = Backpressure()
+    export_zeros(
+        (published_total, {}), (rejections_total, {}), (wait_seconds_total, {})
+    )
     report_at = time.monotonic() + 5
     window_published = 0
     for task in read_tasks(cfg.source_file, cfg.source_batch_id, cfg.source_max_tasks):

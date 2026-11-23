@@ -22,7 +22,11 @@ from credit_scoring.database import create_pool, mark_failed, save_result
 from credit_scoring.logging_config import bind_log_context, configure_logging
 from credit_scoring.ml.model import ScoringModel, load_model
 from credit_scoring.schemas import TaskMessage
-from credit_scoring.telemetry import setup_telemetry, shutdown_telemetry
+from credit_scoring.telemetry import (
+    export_zeros,
+    setup_telemetry,
+    shutdown_telemetry,
+)
 
 # До создания брокера, чтобы и строки старта uvicorn и FastStream были в JSON
 configure_logging(settings.log_level)
@@ -189,6 +193,10 @@ async def handle_task(task: TaskMessage, message: RabbitMessage) -> None:
 
 async def startup() -> None:
     setup_telemetry(settings)
+    export_zeros(
+        *((tasks_total, {"result": r}) for r in ("ok", "error", "dlq")),
+        (redeliveries_total, {}),
+    )
     state.pool = await create_pool(
         settings.database_url, max_size=settings.worker_concurrency
     )

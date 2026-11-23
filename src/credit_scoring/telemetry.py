@@ -3,6 +3,7 @@ from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExp
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.asyncpg import AsyncPGInstrumentor
 from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
+from opentelemetry.metrics import Counter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.metrics.view import (
@@ -75,6 +76,17 @@ def setup_telemetry(settings: Settings) -> None:
     )
     SystemMetricsInstrumentor(config={"process.memory.usage": None}).instrument()
     AsyncPGInstrumentor().instrument()
+
+
+def export_zeros(*series: tuple[Counter, dict]) -> None:
+    """Нулевая точка до первого события
+
+    increase() и rate() теряют всё, что ряд накопил до первой точки в Prometheus,
+    а без нуля панели отказов, ошибок и DLQ пустые до первого случая
+    """
+    for counter, attributes in series:
+        counter.add(0, attributes)
+    metrics.get_meter_provider().force_flush(timeout_millis=SHUTDOWN_TIMEOUT_MS)
 
 
 def shutdown_telemetry() -> None:
