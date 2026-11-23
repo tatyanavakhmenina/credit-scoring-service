@@ -9,7 +9,12 @@ from types import MappingProxyType
 
 from opentelemetry import trace
 
-_RESERVED = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
+# color_message uvicorn - тот же текст с ANSI-кодами цвета
+_RESERVED = set(logging.makeLogRecord({}).__dict__) | {
+    "message",
+    "asctime",
+    "color_message",
+}
 # Пароль из DSN (amqp://user:pass@, postgresql://user:pass@) может прийти в тексте
 # исключения библиотеки, поэтому маскируется уже готовая строка
 _URL_PASSWORD = re.compile(r"(://[^:/@\s\"]+:)[^@\s\"]+@")
@@ -57,8 +62,9 @@ def configure_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
-    # uvicorn и mlflow ставят свои текстовые обработчики, переводим их на общий формат
-    for name in ("uvicorn", "uvicorn.error", "mlflow"):
+    # uvicorn, FastStream и mlflow ставят свои текстовые обработчики, переводим их
+    # на общий формат
+    for name in ("uvicorn", "uvicorn.error", "faststream", "mlflow"):
         library = logging.getLogger(name)
         library.handlers.clear()
         library.propagate = True

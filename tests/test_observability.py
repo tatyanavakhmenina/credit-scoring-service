@@ -14,6 +14,7 @@ from credit_scoring.logging_config import (
     ContextFilter,
     JsonFormatter,
     bind_log_context,
+    configure_logging,
     log_context,
 )
 from credit_scoring.pipeline import worker
@@ -276,3 +277,15 @@ async def test_poison_script_keeps_one_trace(stored, spans):
     process = next(s for s in finished if s.name.endswith(" process"))
     assert process.context.trace_id == root.context.trace_id
     assert process.attributes["task.id"] == root.attributes["task.id"]
+
+
+def test_library_loggers_use_common_json_format(capsys):
+    configure_logging("INFO")
+    logging.getLogger("faststream").info("FastStream app starting...")
+    logging.getLogger("uvicorn.error").info(
+        "Started", extra={"color_message": "[36mStarted[0m"}
+    )
+
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["logger"] for line in lines] == ["faststream", "uvicorn.error"]
+    assert "color_message" not in lines[1]
