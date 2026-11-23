@@ -36,6 +36,8 @@ uv run pre-commit run --all-files
 
 Интеграционным тестам нужен Docker. На Docker Desktop, если не стартует Ryuk, задайте `TESTCONTAINERS_RYUK_DISABLED=true`.
 
+На Windows aio-pika рвёт соединение с контейнером по `localhost`, помогает `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`
+
 ## Эндпоинты
 
 | Метод и путь | Назначение |
@@ -185,7 +187,7 @@ app, worker, source ──stdout──▶ Docker ──▶ Vector ──▶ Vict
 | Контекст задачи | `contextvars` | aiormq обрабатывает каждое сообщение в своей asyncio-задаче, поля видны во всех записях обработчика, в том числе в записи FastStream об ошибке |
 | Агент логов | Vector | один бинарник, `docker_logs` с фильтром по label проекта, разбор JSON на VRL, дисковый буфер на случай недоступного хранилища |
 | Хранилище логов | VictoriaLogs | ищет по любому полю без лейблов, поэтому `task_id` и `trace_id` остаются полями<br>Loki индексирует только лейблы и для поиска по `task_id` перебирает весь поток, ELK требует heap и около 3 ГБ |
-| Трейсы | OTel SDK → Collector → Jaeger v2 | образ на alpine, есть healthcheck через `healthcheckv2`, badger на томе с TTL 48 ч<br>у Tempo образ distroless без shell, healthcheck в compose не написать |
+| Трейсы | OTel SDK → Collector → Jaeger 2.20 | образ на alpine, есть healthcheck через `healthcheckv2`, badger на томе с TTL 48 ч<br>у Tempo образ distroless без shell, healthcheck в compose не написать<br>с 2.21 Jaeger убрал HTTP API поиска, через который работает источник Jaeger в Grafana |
 | Метрики приложения | push по OTLP через Collector в Prometheus | источник живёт минуты и завершается, pull мог не застать последние значения, перед выходом источник делает `shutdown()` провайдера и отправляет всё накопленное, приложению нужен один адрес Collector для трейсов и метрик |
 | Метрики RabbitMQ | pull, Prometheus опрашивает плагин на 15692 | глубину и неподтверждённые считает сам брокер |
 | Хранилище метрик | Prometheus 3 | принимает OTLP сам (`--web.enable-otlp-receiver`) и хранит exemplars, из точки на графике латентности открывается трейс |
@@ -298,6 +300,7 @@ Head-семплер `parentbased_traceidratio` в SDK дешевле, но ре�
 | Метрика в Prometheus | Тип | Лейблы |
 |---|---|---|
 | `api_request_duration_seconds` | histogram | `route` (шаблон, не путь), `method`, `status_code` |
+| `api_tasks_total` | counter | `result`: accepted, rejected, для доли 503 |
 | `source_published_total`, `source_broker_rejections_total`, `source_wait_duration_seconds_total` | counter | - |
 | `worker_tasks_total` | counter | `result`: ok, error, dlq |
 | `worker_inference_duration_seconds` | histogram | - |
@@ -329,6 +332,7 @@ Head-семплер `parentbased_traceidratio` в SDK дешевле, но ре�
 | источник | 3 счётчика × 1 запуск | 3 |
 | память и `target_info` | 4 процесса × 2 | 8 |
 | очереди RabbitMQ | 3 метрики × 2 очереди | 6 |
+| `api_tasks_total` | 2 результата | 2 |
 | итого приложение и очереди | | около 280 |
 
 Плюс агрегаты узла RabbitMQ, их число проверить `count({job="rabbitmq"})`
@@ -363,23 +367,31 @@ sum(rate(worker_task_latency_seconds_bucket{le=~"15(\\.0)?"}[5m]))
 
 ### Бюджет памяти
 
+`docker stats --no-stream` 23.11, нагрузка `--profile load`, 2 воркера, в Grafana открыт дашборд, три замера подряд:
+
 | Сервис | Лимит, МБ | Под нагрузкой, МБ |
 |---|---|---|
-| victorialogs | 192 | снять `docker stats` |
-| vector | 128 | снять `docker stats` |
-| otel-collector | 192 | снять `docker stats` |
-| jaeger | 320 | снять `docker stats` |
-| prometheus | 320 | снять `docker stats` |
-| grafana | 320 | снять `docker stats` |
-| итого | 1472 | |
+| victorialogs | 128 | 90-93 |
+| vector | 128 | 48-49 |
+| otel-collector | 192 | 138 |
+| jaeger | 320 | 207-212 |
+| prometheus | 256 | 79-81 |
+| grafana | 448 | 366-382 |
+| итого | 1472 | около 950 |
+
+Приложение в тех же замерах: app 200, worker 213 и 196, source 58, RabbitMQ 125-190 МБ
+
+Grafana 13 запускает бэкенд каждого встроенного источника отдельным процессом, с ними было 430 из 448 МБ, поэтому лишние источники выключены через `GF_PLUGINS_DISABLE_PLUGINS`
+
+VictoriaLogs подстраивает кэши под лимит контейнера, поэтому растёт от 30 МБ без нагрузки до 90 МБ при запросах из Grafana
 
 `jaeger-init` (32 МБ) только меняет владельца тома и завершается
+
+Образ VictoriaLogs собран FROM scratch, для healthcheck в него добавлен `wget` из busybox (`observability/victorialogs/Dockerfile`)
 
 Retention везде 2 дня: VictoriaLogs `-retentionPeriod=2d`, Jaeger TTL 48h, Prometheus `--storage.tsdb.retention.time=2d`
 
 Данные в именованных томах, у хранилищ и Grafana есть healthcheck
-
-Фактическую память снять под нагрузкой и вписать в таблицу:
 
 ```bash
 docker compose --profile observability --profile load up -d
