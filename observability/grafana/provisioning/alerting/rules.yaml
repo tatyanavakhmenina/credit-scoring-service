@@ -4,7 +4,8 @@ groups:
   - orgId: 1
     name: pipeline
     folder: Алерты конвейера
-    interval: 15s
+    # Планировщик Grafana считает правила с шагом 10 с, интервал должен быть кратен
+    interval: 10s
     rules:
       # Глубина ходит пилой 160-200: после переполнения quorum-очередь снова
       # принимает только на 80% лимита, по мгновенному значению алерт сбрасывался бы
@@ -19,7 +20,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Очередь {{ $$labels.queue }} дольше минуты выше 90% лимита"
+          summary: "Очередь {{ $labels.queue }} дольше минуты выше 90% лимита"
           description: Источник упирается в противодавление, воркеров не хватает
         data:
           - refId: A
@@ -56,7 +57,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "В {{ $$labels.queue }} {{ $$values.A }} сообщений"
+          summary: "В {{ $labels.queue }} {{ $values.A }} сообщений"
           description: Задачи исчерпали попытки, причина в логах воркера по task_id
         data:
           - refId: A
