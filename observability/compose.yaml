@@ -1,5 +1,5 @@
-# Подключается из docker-compose.yml через include, пути относительно этой папки.
-# Приложение о хранилищах не знает: логи идут в stdout, трейсы и метрики по OTLP.
+# Подключается из docker-compose.yml через include, пути относительно этой папки
+# Приложение о хранилищах не знает: логи идут в stdout, трейсы и метрики по OTLP
 x-logging: &logging
   driver: json-file
   options: {max-size: 10m, max-file: "3"}
@@ -33,8 +33,6 @@ services:
     profiles: [logs, observability]
     command: ["--config", "/etc/vector/vector.yaml"]
     environment:
-      # Compose отдаёт имя проекта для подстановки, по нему фильтруются контейнеры
-      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
       DEPLOY_ENV: ${DEPLOY_ENV:-dev}
       VECTOR_LOG: warn
     volumes:
@@ -77,6 +75,9 @@ services:
       - ./jaeger.yaml:/etc/jaeger/config.yaml:ro
       - jaeger-data:/badger
     ports: ["127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"]
+    environment:
+      # Go без лимита не видит ограничение контейнера и откладывает GC до OOM
+      GOMEMLIMIT: 280MiB
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:13133/status"]
       interval: 10s

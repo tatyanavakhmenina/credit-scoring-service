@@ -7,7 +7,8 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  # Первым: при нехватке памяти отказ получает SDK, а не падает Collector
+  # Первым: при нехватке памяти Collector отказывает SDK до того, как данные
+  # попадут в batch
   memory_limiter:
     check_interval: 1s
     limit_percentage: 80

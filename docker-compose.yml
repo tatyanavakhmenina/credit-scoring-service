@@ -1,3 +1,6 @@
+# Имя проекта фиксировано: по label com.docker.compose.project Vector выбирает контейнеры
+name: mlops-repo
+
 # Стек наблюдаемости подключается профилями: logs, traces, metrics, observability
 include: [observability/compose.yaml]
 
@@ -15,15 +18,18 @@ x-app-env: &app-env
   WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
   INFERENCE_DELAY_SECONDS: ${INFERENCE_DELAY_SECONDS:-0.2}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  # Без Collector экспорт падает в фоне и данные теряются, сервис работает дальше.
-  # OTEL_SDK_DISABLED=true выключает экспорт совсем
-  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
+  # Без стека телеметрии экспорт выключен, иначе SDK каждые 5 с пишет ERROR о том,
+  # что Collector недоступен. С профилями traces, metrics, observability - false
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  # Python SDK читает таймаут в секундах (по спецификации миллисекунды), 10 с по
+  # умолчанию задерживали бы остановку сервиса без Collector
+  OTEL_EXPORTER_OTLP_TIMEOUT: ${OTEL_EXPORTER_OTLP_TIMEOUT:-2}
   OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
   OTEL_METRIC_EXPORT_INTERVAL: ${OTEL_METRIC_EXPORT_INTERVAL:-5000}
-  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${DEPLOY_ENV:-dev}
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${DEPLOY_ENV:-dev},service.version=${GIT_SHA:-local}
 
 x-app: &app
   image: credit-scoring-service:local
@@ -89,7 +95,7 @@ services:
       resources: {limits: {memory: 256m}}
 
   db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine
     restart: unless-stopped
     logging: *logging
     environment:
@@ -106,7 +112,7 @@ services:
       resources: {limits: {memory: 512m}}
 
   rabbitmq:
-    image: rabbitmq:4.1-management-alpine
+    image: rabbitmq:4.1.8-management-alpine
     restart: unless-stopped
     logging: *logging
     environment:
@@ -115,11 +121,9 @@ services:
     ports:
       - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
       - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
-      - "127.0.0.1:${RABBITMQ_METRICS_PORT:-15692}:15692"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
       - ./docker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-stats.conf:ro
-      - ./docker/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -155,7 +159,7 @@ services:
       resources: {limits: {memory: 1536m}}
 
   mlflow-db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine
     restart: unless-stopped
     logging: *logging
     environment:

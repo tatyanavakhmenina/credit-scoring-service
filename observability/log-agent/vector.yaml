@@ -4,7 +4,7 @@ sources:
   docker:
     type: docker_logs
     # Только контейнеры этого проекта, docker.sock смонтирован на чтение
-    include_labels: ["com.docker.compose.project=${COMPOSE_PROJECT_NAME}"]
+    include_labels: ["com.docker.compose.project=mlops-repo"]
 
 transforms:
   parse:
@@ -22,7 +22,7 @@ transforms:
       } else {
         # Сторонние сервисы (RabbitMQ, PostgreSQL) пишут текст, уровень ищем в строке
         found, err = parse_regex(raw, r'\[(?P<level>debug|info|notice|warning|error|critical)\]')
-        .level = if err == null { upcase(found.level) } else { "INFO" }
+        .level = if err == null { upcase(string!(found.level)) } else { "INFO" }
       }
       .service = service
       .container = container
@@ -41,7 +41,7 @@ sinks:
     compression: gzip
     healthcheck:
       enabled: false
-    # Хранилище недоступно - события копятся на диске, а не теряются сразу
+    # Пока хранилище недоступно, события копятся на диске до 256 МБ
     buffer:
       type: disk
       max_size: 268435488
