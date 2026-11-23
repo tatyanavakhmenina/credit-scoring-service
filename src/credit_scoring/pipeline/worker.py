@@ -3,6 +3,7 @@ import contextvars
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -26,6 +27,20 @@ from credit_scoring.telemetry import setup_telemetry, shutdown_telemetry
 # До создания брокера, чтобы и строки старта uvicorn и FastStream были в JSON
 configure_logging(settings.log_level)
 logger = logging.getLogger("credit_scoring.worker")
+# Ошибку с номером попытки пишет TaskMiddleware внутри спана process, FastStream
+# пишет её ещё раз уже вне спана. Свою копию он кладёт в отдельный логгер
+handled_error: ContextVar[BaseException | None] = ContextVar(
+    "handled_error", default=None
+)
+
+
+class SkipHandledError(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.exc_info is None or record.exc_info[1] is not handled_error.get()
+
+
+faststream_logger = logging.getLogger("credit_scoring.worker.faststream")
+faststream_logger.addFilter(SkipHandledError())
 tracer = trace.get_tracer(__name__)
 meter = metrics.get_meter(__name__)
 
@@ -52,7 +67,7 @@ meter.create_observable_gauge(
 
 
 class InvalidTaskError(Exception):
-    """Тело не прошло валидацию: в тексте только поля и типы ошибок."""
+    """Тело не прошло валидацию: в тексте только поля и типы ошибок"""
 
 
 @dataclass
@@ -66,11 +81,11 @@ def redeliveries(headers: dict) -> int:
 
 
 class TaskMiddleware(BaseMiddleware):
-    """task_id и номер попытки для всех записей и спана, учёт исходов и DLQ."""
+    """task_id и номер попытки для всех записей и спана, учёт исходов и DLQ"""
 
     async def on_receive(self) -> None:
         # Без сброса: aiormq обрабатывает каждое сообщение в своей asyncio-задаче,
-        # а запись об ошибке со стектрейсом FastStream делает уже после middleware.
+        # а записи Received и Processed FastStream делает вокруг middleware
         bind_log_context(
             task_id=self.msg.correlation_id,
             attempt=redeliveries(self.msg.headers or {}) + 1,
@@ -87,15 +102,16 @@ class TaskMiddleware(BaseMiddleware):
         try:
             result = await call_next(msg)
         except ValidationError as e:
-            self._failed(delivered_before, span)
             # Текст ValidationError содержит входные данные, то есть запись из файла
             fields = "; ".join(
                 f"{'.'.join(map(str, err['loc']))}: {err['type']}"
                 for err in e.errors(include_input=False, include_url=False)
             )
-            raise InvalidTaskError(fields) from None
-        except Exception:
-            self._failed(delivered_before, span)
+            error = InvalidTaskError(fields)
+            self._failed(delivered_before, span, error)
+            raise error from None
+        except Exception as e:
+            self._failed(delivered_before, span, e)
             raise
         else:
             tasks_total.add(1, {"result": "ok"})
@@ -104,7 +120,9 @@ class TaskMiddleware(BaseMiddleware):
             in_progress.add(-1)
 
     @staticmethod
-    def _failed(delivered_before: int, span: trace.Span) -> None:
+    def _failed(delivered_before: int, span: trace.Span, error: Exception) -> None:
+        handled_error.set(error)
+        logger.error("task processing failed", exc_info=error)
         if delivered_before < settings.delivery_limit:
             tasks_total.add(1, {"result": "error"})
             return
@@ -120,7 +138,7 @@ executor = ThreadPoolExecutor(
 broker = RabbitBroker(
     settings.rabbit_url,
     graceful_timeout=settings.graceful_timeout_seconds,
-    logger=logger,
+    logger=faststream_logger,
     # Первый внешний: спан process уже открыт, когда TaskMiddleware пишет атрибуты
     middlewares=(RabbitTelemetryMiddleware(), TaskMiddleware),
 )
@@ -147,7 +165,7 @@ def score(features: dict) -> float:
 async def handle_task(task: TaskMessage, message: RabbitMessage) -> None:
     loop = asyncio.get_running_loop()
     # run_in_executor не копирует contextvars: без этого спан inference стал бы
-    # корневым, а записи из потока потеряли бы task_id и trace_id.
+    # корневым, а записи из потока потеряли бы task_id и trace_id
     ctx = contextvars.copy_context()
     try:
         probability = await loop.run_in_executor(

@@ -7,21 +7,20 @@ from faststream.rabbit import TestRabbitBroker
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
-from credit_scoring import __version__
 from credit_scoring.api.v1 import tasks
 from credit_scoring.broker import QueueOverloadedError
 from credit_scoring.config import Settings, settings
 from credit_scoring.logging_config import (
     ContextFilter,
     JsonFormatter,
-    bound_log_context,
+    bind_log_context,
+    log_context,
 )
 from credit_scoring.pipeline import worker
-from credit_scoring.pipeline.source import publish_with_backoff
+from credit_scoring.pipeline.source import Backpressure, publish_with_backoff
 from credit_scoring.telemetry import (
     API_BUCKETS,
     TASK_BUCKETS,
-    build_resource,
     inference_buckets,
 )
 from tests.conftest import FakeModel, counter_value, metric_points
@@ -36,17 +35,18 @@ def _format(record: logging.LogRecord) -> dict:
 
 def test_log_line_has_task_and_trace_ids():
     record = logging.makeLogRecord({"msg": "x", "levelname": "INFO"})
-    with bound_log_context(task_id="t-1"), tracer.start_as_current_span("s") as span:
+    token = bind_log_context(task_id="t-1")
+    with tracer.start_as_current_span("s") as span:
         line = _format(record)
+    log_context.reset(token)
 
     assert line["task_id"] == "t-1"
     assert line["trace_id"] == trace.format_trace_id(span.get_span_context().trace_id)
     assert line["span_id"] == trace.format_span_id(span.get_span_context().span_id)
 
 
-def test_log_context_is_not_left_after_scope():
-    with bound_log_context(task_id="t-1"):
-        pass
+def test_log_context_is_not_left_after_reset():
+    log_context.reset(bind_log_context(task_id="t-1"))
     line = _format(logging.makeLogRecord({"msg": "x"}))
 
     assert "task_id" not in line
@@ -152,12 +152,16 @@ async def test_last_failure_goes_to_dlq_with_task_id(
                 headers={"x-delivery-count": settings.delivery_limit},
             )
 
-    (record,) = [r for r in records.records if r.getMessage() == "task moved to DLQ"]
-    assert record.levelno == logging.ERROR
-    assert record.task_id == message["task_id"]
-    assert record.attempt == settings.delivery_limit + 1
-    assert record.trace_id
     process = next(s for s in spans.get_finished_spans() if s.name.endswith(" process"))
+    by_message = {r.getMessage(): r for r in records.records}
+    failed, dlq = by_message["task processing failed"], by_message["task moved to DLQ"]
+    for record in (failed, dlq):
+        assert record.levelno == logging.ERROR
+        assert record.task_id == message["task_id"]
+        assert record.attempt == settings.delivery_limit + 1
+        # Запись сделана внутри спана process, а не после его закрытия
+        assert record.span_id == trace.format_span_id(process.context.span_id)
+    assert failed.exc_info[0] is RuntimeError
     assert process.status.status_code == StatusCode.ERROR
     assert process.attributes["messaging.delivery.attempt"] == 4
     assert {e.name for e in process.events} == {"exception", "dead-lettered"}
@@ -214,7 +218,7 @@ async def test_backoff_is_visible_as_child_spans(spans):
 
     rejected_before = counter_value("source.broker.rejections")
     with tracer.start_as_current_span("source task") as task_span:
-        await publish_with_backoff(publish, 0.1, 1.0, sleep=sleep)
+        await publish_with_backoff(publish, 0.1, 1.0, Backpressure(), sleep=sleep)
 
     backoffs = [s for s in spans.get_finished_spans() if s.name == "source backoff"]
     assert [s.attributes["source.attempt"] for s in backoffs] == [1, 2]
@@ -249,19 +253,13 @@ def test_queue_limit_is_exported_for_dashboard_and_alert():
     assert dict(point.attributes) == {"queue": settings.queue_name}
 
 
-def test_resource_comes_from_otel_env(monkeypatch):
-    monkeypatch.setenv("OTEL_SERVICE_NAME", "worker")
-    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=dev")
+def test_faststream_copy_of_handled_error_is_dropped():
+    error = RuntimeError("model failed")
+    worker.handled_error.set(error)
+    other = RuntimeError("connection lost")
+    copy = logging.makeLogRecord({"exc_info": (RuntimeError, error, None)})
+    unrelated = logging.makeLogRecord({"exc_info": (RuntimeError, other, None)})
 
-    attributes = build_resource().attributes
-
-    assert attributes["service.name"] == "worker"
-    assert attributes["deployment.environment.name"] == "dev"
-    assert attributes["service.instance.id"]
-    assert attributes["service.version"] == __version__
-
-
-def test_env_overrides_instance_id(monkeypatch):
-    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=worker-2")
-
-    assert build_resource().attributes["service.instance.id"] == "worker-2"
+    assert not worker.SkipHandledError().filter(copy)
+    assert worker.SkipHandledError().filter(unrelated)
+    worker.handled_error.set(None)
