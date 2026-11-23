@@ -11,6 +11,7 @@ from faststream.rabbit import Channel, RabbitBroker
 from faststream.rabbit.annotations import RabbitMessage
 from faststream.rabbit.opentelemetry import RabbitTelemetryMiddleware
 from opentelemetry import metrics, trace
+from opentelemetry.metrics import CallbackOptions, Observation
 from pydantic import ValidationError
 
 from credit_scoring.broker import declare_topology, tasks_queue
@@ -33,6 +34,17 @@ tasks_total = meter.create_counter(
 inference_duration = meter.create_histogram("worker.inference.duration", unit="s")
 in_progress = meter.create_up_down_counter("worker.tasks.in_progress", unit="{task}")
 redeliveries_total = meter.create_counter("worker.redeliveries", unit="{delivery}")
+
+
+def _queue_limit(_options: CallbackOptions) -> list[Observation]:
+    # Глубину считает RabbitMQ, а лимит x-max-length в его метриках не виден.
+    # Нужен для линии лимита на дашборде и для алерта на заполнение
+    return [Observation(settings.queue_max_length, {"queue": settings.queue_name})]
+
+
+meter.create_observable_gauge(
+    "worker.queue.max_length", callbacks=[_queue_limit], unit="{message}"
+)
 
 
 class InvalidTaskError(Exception):

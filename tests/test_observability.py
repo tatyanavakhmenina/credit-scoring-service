@@ -227,6 +227,13 @@ def _raise(_features: dict) -> float:
     raise RuntimeError("model failed")
 
 
+def test_queue_limit_is_exported_for_dashboard_and_alert():
+    (point,) = metric_points("worker.queue.max_length")
+
+    assert point.value == settings.queue_max_length
+    assert dict(point.attributes) == {"queue": settings.queue_name}
+
+
 def test_resource_comes_from_otel_env(monkeypatch):
     monkeypatch.setenv("OTEL_SERVICE_NAME", "worker")
     monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=dev")
