@@ -2,9 +2,8 @@ import json
 import logging
 import re
 import sys
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Mapping
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from types import MappingProxyType
 
@@ -12,7 +11,7 @@ from opentelemetry import trace
 
 _RESERVED = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime"}
 # Пароль из DSN (amqp://user:pass@, postgresql://user:pass@) может прийти в тексте
-# исключения библиотеки, поэтому маскируется уже готовая строка.
+# исключения библиотеки, поэтому маскируется уже готовая строка
 _URL_PASSWORD = re.compile(r"(://[^:/@\s\"]+:)[^@\s\"]+@")
 
 log_context: ContextVar[Mapping[str, object]] = ContextVar(
@@ -20,18 +19,9 @@ log_context: ContextVar[Mapping[str, object]] = ContextVar(
 )
 
 
-def bind_log_context(**fields: object) -> None:
-    """Поля попадают во все записи текущей asyncio-задачи и её потомков."""
-    log_context.set(log_context.get() | fields)
-
-
-@contextmanager
-def bound_log_context(**fields: object) -> Iterator[None]:
-    token = log_context.set(log_context.get() | fields)
-    try:
-        yield
-    finally:
-        log_context.reset(token)
+def bind_log_context(**fields: object) -> Token:
+    """Поля попадают во все записи текущей asyncio-задачи и её потомков"""
+    return log_context.set(log_context.get() | fields)
 
 
 class ContextFilter(logging.Filter):
