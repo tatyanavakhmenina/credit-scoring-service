@@ -82,7 +82,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Глубина очереди и лимит x-max-length",
-      "description": "Из Prometheus-плагина RabbitMQ, лимит из конфигурации воркера",
+      "description": "Глубина из Prometheus-плагина RabbitMQ, лимит из конфигурации воркера, без воркера 200 - QUEUE_MAX_LENGTH по умолчанию",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -172,7 +172,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(worker_queue_max_length{queue=\"$queue\"})",
+          "expr": "max(worker_queue_max_length{queue=\"$queue\"}) or on() vector(200)",
           "legendFormat": "x-max-length",
           "range": true
         }
@@ -881,7 +881,7 @@
             "uid": "prometheus"
           },
           "instant": true,
-          "expr": "sum(rate(worker_task_latency_seconds_bucket{le=\"15\"}[5m])) / sum(rate(worker_task_latency_seconds_count[5m]))"
+          "expr": "sum(rate(worker_task_latency_seconds_bucket{le=~\"15(\\\\.0)?\"}[5m])) / sum(rate(worker_task_latency_seconds_count[5m]))"
         }
       ]
     },
