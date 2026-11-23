@@ -185,7 +185,7 @@ app, worker, source ──stdout──▶ Docker ──▶ Vector ──▶ Vict
 | Контекст задачи | `contextvars` | aiormq обрабатывает каждое сообщение в своей asyncio-задаче, поля видны во всех записях обработчика, в том числе в записи FastStream об ошибке |
 | Агент логов | Vector | один бинарник, `docker_logs` с фильтром по label проекта, разбор JSON на VRL, дисковый буфер на случай недоступного хранилища |
 | Хранилище логов | VictoriaLogs | ищет по любому полю без лейблов, поэтому `task_id` и `trace_id` остаются полями<br>Loki индексирует только лейблы и для поиска по `task_id` перебирает весь поток, ELK требует heap и около 3 ГБ |
-| Трейсы | OTel SDK → Collector → Jaeger v2 | образ на alpine, есть healthcheck через `healthcheckv2`, badger на томе с TTL 48 ч<br>у Tempo образ distroless без shell, healthcheck в compose не написать, VictoriaTraces пока 0.x |
+| Трейсы | OTel SDK → Collector → Jaeger v2 | образ на alpine, есть healthcheck через `healthcheckv2`, badger на томе с TTL 48 ч<br>у Tempo образ distroless без shell, healthcheck в compose не написать |
 | Метрики приложения | push по OTLP через Collector в Prometheus | источник живёт минуты и завершается, pull мог не застать последние значения, перед выходом источник делает `shutdown()` провайдера и отправляет всё накопленное, приложению нужен один адрес Collector для трейсов и метрик |
 | Метрики RabbitMQ | pull, Prometheus опрашивает плагин на 15692 | глубину и неподтверждённые считает сам брокер |
 | Хранилище метрик | Prometheus 3 | принимает OTLP сам (`--web.enable-otlp-receiver`) и хранит exemplars, из точки на графике латентности открывается трейс |
@@ -200,9 +200,11 @@ app, worker, source ──stdout──▶ Docker ──▶ Vector ──▶ Vict
 Нужен Docker Compose 2.20+ (`include`)
 
 ```bash
-cp .env.example .env
+cp .env.example .env                          # в нём OTEL_SDK_DISABLED=true
 docker compose up -d                          # только приложение, логи в stdout
 docker compose --profile logs up -d           # + Vector и VictoriaLogs
+
+export OTEL_SDK_DISABLED=false                # PowerShell: $env:OTEL_SDK_DISABLED="false"
 docker compose --profile traces up -d         # + Collector и Jaeger
 docker compose --profile metrics up -d        # + Collector и Prometheus
 docker compose --profile observability up -d  # всё, включая Grafana
@@ -216,13 +218,17 @@ docker compose --profile load up -d source    # нагрузка из ДЗ4
 | VictoriaLogs UI | http://localhost:9428/select/vmui |
 | Jaeger UI | http://localhost:16686 |
 
-Вся телеметрия настраивается окружением: `LOG_LEVEL`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`
+Вся телеметрия настраивается окружением: `LOG_LEVEL`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_SDK_DISABLED`
 
 В коде адресов нет, `depends_on` приложения не ссылается на сервисы наблюдаемости
 
-Без Collector SDK пробует отправить пачку в фоновом потоке, пишет предупреждение и выбрасывает её, запросы и обработка не ждут
+`OTEL_SDK_DISABLED` по умолчанию `true`: при обычном `up` без Collector SDK каждые 5 с писал бы ERROR о неудачном экспорте
 
-Для разработки без стека `OTEL_SDK_DISABLED=true` выключает экспорт совсем
+Если Collector пропал при включённом экспорте, SDK пробует отправить пачку в фоновом потоке не дольше `OTEL_EXPORTER_OTLP_TIMEOUT`, пишет ERROR и выбрасывает её, запросы и обработка не ждут
+
+Python SDK читает этот таймаут в секундах, в compose 2 с, по умолчанию было бы 10 с и на столько же задерживалась бы остановка сервиса
+
+`service.version` задаёт `OTEL_RESOURCE_ATTRIBUTES` из `GIT_SHA`, без него берётся версия пакета
 
 ### Логи
 
@@ -233,13 +239,14 @@ Vector добавляет `service`, `container`, `env`
 | Событие | Уровень | Запись |
 |---|---|---|
 | Загрузка модели | INFO | `model loaded` с `alias` и `version` |
-| Первый отказ брокера источнику | WARNING | `broker rejected publish, source backs off`, следующие отказы той же задачи DEBUG |
-| Источник снова публикует | INFO | `publish accepted after backoff` с числом отказов |
+| Задача принята API | INFO | `task accepted` с `task_id` |
+| Источник упёрся в лимит очереди | WARNING | `queue full, source waits`, одна запись на эпизод ожидания по всему источнику |
+| Очередь снова принимает | INFO | `queue accepts again, source resumes` с числом отказов и временем ожидания |
 | Ответ 503 | WARNING | `task rejected with 503` с причиной |
-| Ошибка обработки | ERROR | запись FastStream со стектрейсом, `task_id` и `attempt` из контекста |
+| Ошибка обработки | ERROR | `task processing failed` со стектрейсом внутри спана process: `task_id`, `attempt`, `trace_id`<br>копию того же исключения от FastStream отбрасывает фильтр |
 | Перевод в DLQ | ERROR | `task moved to DLQ` |
 | Graceful shutdown | INFO | `graceful shutdown started` и `finished` у app и worker, `source stopping on signal` |
-| Проверки здоровья | DEBUG | `/healthz` и `/api/v1/health`, access log uvicorn выключен |
+| Проверки здоровья | DEBUG | `/healthz` и `/api/v1/health`, трейсов по ним нет, access log uvicorn выключен |
 
 Секреты: форматтер маскирует пароль в любом URL вида `схема://user:pass@`, это ловит DSN в тексте исключений aio-pika и asyncpg
 
@@ -280,9 +287,11 @@ POST /api/v1/tasks                      source task
 
 На стенде `parentbased_always_on`: задач десятки в секунду, на защите нужен трейс любой задачи
 
-В проде при сотнях задач в секунду `parentbased_traceidratio` с `OTEL_TRACES_SAMPLER_ARG=0.05`, плюс `tail_sampling` в Collector, который оставляет все трейсы с ошибками и медленные
+В проде при сотнях задач в секунду SDK остаётся на `parentbased_always_on` и отдаёт все спаны в Collector, решение принимает `tail_sampling` там: все трейсы с ошибками, медленнее порога SLO и около 5% остальных
 
-`parentbased` нужен, чтобы воркер следовал решению API или источника и трейс не рвался
+Цена - Collector держит трейс в памяти до решения, а при нескольких Collector спаны одного трейса надо собирать в один экземпляр (`loadbalancing` по trace_id)
+
+Head-семплер `parentbased_traceidratio` в SDK дешевле, но решает до того, как известна ошибка, и вместе с tail потерял бы часть трейсов с ошибками
 
 ### Метрики
 
@@ -295,16 +304,16 @@ POST /api/v1/tasks                      source task
 | `worker_task_latency_seconds` | histogram | - (от `created_at` до записи в БД) |
 | `worker_tasks_in_progress` | gauge | - |
 | `worker_redeliveries_total` | counter | - |
-| `worker_queue_max_length` | gauge | `queue`, значение из конфигурации для линии лимита и алерта |
+| `worker_queue_max_length` | gauge | `queue`, значение из конфигурации для линии лимита и алерта, без живого воркера на панели и в алерте `or on() vector(200)` |
 | `process_memory_usage_bytes` | gauge | - |
-| `rabbitmq_detailed_queue_messages`, `..._unacked` | gauge | `queue`, `vhost` |
+| `rabbitmq_detailed_queue_messages`, `rabbitmq_detailed_queue_messages_unacked` | gauge | `queue`, `vhost` |
 
 К каждой метрике приложения Prometheus добавляет `job` = `service.name` и `instance` = `service.instance.id`
 
 Бакеты inference считаются от `INFERENCE_DELAY_SECONDS` с множителями 0.5, 1, 1.05, 1.1, 1.25, 1.5, 2, 3, 5, 10
 - при 0.2 с это 0.1, 0.2, 0.21, 0.22, 0.25, 0.3, 0.4, 0.6, 1, 2
 - быстрее задержки inference не бывает, поэтому сетка плотная сразу над ней
-- бакеты OpenTelemetry по умолчанию (0, 5, 10, 25 ...) рассчитаны на миллисекунды, в секундах всё попало бы в первый
+- бакеты OpenTelemetry по умолчанию от 0 до 10 000 рассчитаны на миллисекунды, значения около 0.2 с все попали бы в бакет (0, 5]
 - ответ API - от 2.5 мс до 2.5 с, время задачи - от 0.25 до 60 с
 - метрики FastStream и автоинструментации FastAPI отброшены через View: бакеты по умолчанию и дублируют свои
 
@@ -328,7 +337,7 @@ POST /api/v1/tasks                      source task
 
 Если добавить `task_id` к `worker_tasks_total`, прогон 30 000 задач даст 30 000 новых рядов, к гистограмме inference 30 000 × 13 = 390 000
 
-Каждый такой ряд получает одну-две точки, а индекс и head-блок Prometheus держат его до конца retention
+Каждый такой ряд получает одну-две точки, но пару часов занимает память в head-блоке, а потом место в индексе блоков на диске до конца retention
 
 PromQL для защиты:
 
@@ -337,7 +346,7 @@ sum(rate(source_published_total[1m]))                           # скорост
 sum(rate(worker_tasks_total{result="ok"}[1m]))                  # пропускная способность воркеров
 sum by (instance) (rate(worker_tasks_total{result="ok"}[1m]))   # по воркерам
 histogram_quantile(0.99, sum by (le) (rate(worker_inference_duration_seconds_bucket[5m])))
-sum(rate(worker_task_latency_seconds_bucket{le="15"}[5m]))
+sum(rate(worker_task_latency_seconds_bucket{le=~"15(\\.0)?"}[5m]))
   / sum(rate(worker_task_latency_seconds_count[5m]))            # SLO «99% задач быстрее 15 с»
 ```
 
@@ -347,12 +356,10 @@ sum(rate(worker_task_latency_seconds_bucket{le="15"}[5m]))
 
 | Правило | Условие | for | Почему так |
 |---|---|---|---|
-| Очередь заполнена больше чем на 90% | `max_over_time(глубина[30s]) / worker_queue_max_length > 0.9` | 1m | глубина ходит пилой 160-200: quorum-очередь после переполнения снова принимает только на 80% лимита<br>по мгновенному значению pending сбрасывался бы на каждом спаде, максимум за 30 с сглаживает пилу, `for: 1m` - «дольше минуты» из условия |
+| Очередь заполнена больше чем на 90% | `max_over_time(глубина[30s]) / (worker_queue_max_length or on() vector(200)) > 0.9` | 1m | глубина ходит пилой 160-200: quorum-очередь после переполнения снова принимает только на 80% лимита<br>по мгновенному значению pending сбрасывался бы на каждом спаде, максимум за 30 с сглаживает пилу, `for: 1m` - «дольше минуты» из условия<br>без воркера метрика лимита пропадает, поэтому запасное 200 - `QUEUE_MAX_LENGTH` по умолчанию, при другом лимите поменять в правиле |
 | В DLQ есть сообщения | глубина `*.dlq` > 0 | 30s | любое сообщение в DLQ - потерянная для пользователя задача, поэтому порог 0<br>глубина DLQ сама не колеблется, 30 с - два опроса RabbitMQ, отсекают единичный сбойный замер |
 
-Оба правила про симптом: очередь у лимита значит, что воркеров не хватает, какой бы ни была причина
-
-Достаточно состояния Firing в UI, доставка не настроена
+Оба правила про симптом: очередь у лимита значит, что воркеров не хватает
 
 ### Бюджет памяти
 
@@ -387,6 +394,8 @@ docker stats --no-stream --format "table {{.Name}}\t{{.MemUsage}}"
 | Что случилось с задачей X? | VictoriaLogs `task_id:="X"`: записи app или source и worker, по ссылке `trace_id` трейс в Jaeger, в нём время в очереди и inference, номер попытки и DLQ |
 | Укладываемся ли в SLO? | панель «SLO: доля задач быстрее 15 с», перцентили времени задачи и inference |
 | Почему воркер упал? | `service:=worker level:=ERROR` за последние 15 минут, панель ошибок на дашборде, записи `graceful shutdown`, память воркера на дашборде |
+
+Ядовитое сообщение с трейсом: `experiments/send_poison.py`, команда запуска в его докстринге
 
 Если остановить Collector, приложение работает дальше: SDK держит до 2048 спанов в очереди `BatchSpanProcessor` и выбрасывает лишнее
 
