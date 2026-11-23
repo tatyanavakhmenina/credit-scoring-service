@@ -66,6 +66,7 @@ async def publish_task(
             message.model_dump(mode="json"),
             queue=settings.queue_name,
             message_id=str(message.task_id),
+            correlation_id=str(message.task_id),
             persist=True,
             timeout=settings.publish_timeout_seconds,
         )

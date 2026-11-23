@@ -1,0 +1,78 @@
+from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.system_metrics import SystemMetricsInstrumentor
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.view import (
+    DropAggregation,
+    ExplicitBucketHistogramAggregation,
+    View,
+)
+from opentelemetry.sdk.resources import SERVICE_VERSION, Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+from credit_scoring import __version__
+from credit_scoring.config import Settings
+
+# Ответ API: INSERT и publisher confirm за миллисекунды, сверху таймаут публикации 1 с
+API_BUCKETS = [0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5]
+# inference не бывает быстрее INFERENCE_DELAY_SECONDS, поэтому сетка гуще прямо над ним
+INFERENCE_MULTIPLIERS = [0.5, 1.0, 1.05, 1.1, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0]
+
+
+def inference_buckets(delay_seconds: float) -> list[float]:
+    base = max(delay_seconds, 0.001)
+    return [round(base * m, 6) for m in INFERENCE_MULTIPLIERS]
+
+
+def metric_views(settings: Settings) -> list[View]:
+    return [
+        View(
+            instrument_name="worker.inference.duration",
+            aggregation=ExplicitBucketHistogramAggregation(
+                inference_buckets(settings.inference_delay_seconds)
+            ),
+        ),
+        View(
+            instrument_name="api.request.duration",
+            aggregation=ExplicitBucketHistogramAggregation(API_BUCKETS),
+        ),
+        # Свои метрики уже считают то же самое, а у этих бакеты по умолчанию
+        View(instrument_name="http.server.*", aggregation=DropAggregation()),
+        View(instrument_name="messaging.*", aggregation=DropAggregation()),
+    ]
+
+
+def build_resource() -> Resource:
+    # service.instance.id SDK генерирует сам (UUID на процесс): у реплик после
+    # --scale одинаковое окружение, задать его через env по-разному нельзя.
+    # Версия по умолчанию из пакета, OTEL_RESOURCE_ATTRIBUTES её перекрывает.
+    return Resource({SERVICE_VERSION: __version__}).merge(Resource.create())
+
+
+def setup_telemetry(settings: Settings) -> None:
+    """Экспорт по OTLP, адрес, семплер и имя сервиса берутся из OTEL_*."""
+    resource = build_resource()
+    tracer_provider = TracerProvider(resource=resource)
+    tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+    trace.set_tracer_provider(tracer_provider)
+
+    reader = PeriodicExportingMetricReader(OTLPMetricExporter())
+    metrics.set_meter_provider(
+        MeterProvider(
+            resource=resource, metric_readers=[reader], views=metric_views(settings)
+        )
+    )
+    SystemMetricsInstrumentor(config={"process.memory.usage": None}).instrument()
+
+
+def shutdown_telemetry() -> None:
+    """Отправляет накопленное: без этого источник теряет метрики последних секунд."""
+    tracer_provider = trace.get_tracer_provider()
+    meter_provider = metrics.get_meter_provider()
+    if isinstance(tracer_provider, TracerProvider):
+        tracer_provider.shutdown()
+    if isinstance(meter_provider, MeterProvider):
+        meter_provider.shutdown()
