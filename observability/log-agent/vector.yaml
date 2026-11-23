@@ -20,13 +20,15 @@ transforms:
         . = merge(., object!(parsed))
         if !exists(.level) { .level = "INFO" }
       } else {
-        # Сторонние сервисы (RabbitMQ, PostgreSQL) пишут текст, уровень ищем в строке
-        found, err = parse_regex(raw, r'\[(?P<level>debug|info|notice|warning|error|critical)\]')
+        # Сторонние сервисы пишут текст: RabbitMQ [error], Grafana level=error
+        found, err = parse_regex(raw, r'(?:\[|level=)(?P<level>debug|info|notice|warn|warning|error|critical)')
         .level = if err == null { upcase(string!(found.level)) } else { "INFO" }
       }
+      if .level == "WARN" { .level = "WARNING" }
       .service = service
       .container = container
-      .env = "${DEPLOY_ENV}"
+      # Подстановка ${...} внутри VRL не работает, переменная читается в рантайме
+      .env = get_env_var("DEPLOY_ENV") ?? "dev"
 
 sinks:
   victorialogs:
