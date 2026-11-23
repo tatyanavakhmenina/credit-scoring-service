@@ -11,7 +11,10 @@ x-obs: &obs
 services:
   victorialogs:
     <<: *obs
-    image: victoriametrics/victoria-logs:${VICTORIALOGS_VERSION:-v1.54.0}
+    build:
+      context: ./victorialogs
+      args: {VICTORIALOGS_VERSION: "${VICTORIALOGS_VERSION:-v1.54.0}"}
+    image: credit-scoring-victorialogs:${VICTORIALOGS_VERSION:-v1.54.0}
     profiles: [logs, observability]
     command:
       - -storageDataPath=/vlogs
@@ -25,7 +28,7 @@ services:
       timeout: 3s
       retries: 6
     deploy:
-      resources: {limits: {memory: 192m}}
+      resources: {limits: {memory: 128m}}
 
   vector:
     <<: *obs
@@ -58,7 +61,7 @@ services:
 
   # Том badger создаётся от root, а Jaeger работает от uid 10001
   jaeger-init:
-    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.23.0}
+    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.20.0}
     profiles: [traces, observability]
     user: root
     entrypoint: ["chown", "-R", "10001:10001", "/badger"]
@@ -68,7 +71,9 @@ services:
 
   jaeger:
     <<: *obs
-    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.23.0}
+    # С 2.21 Jaeger убрал HTTP API /api/services и поиск трейсов, через которые
+    # работает источник Jaeger в Grafana, поэтому 2.20
+    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.20.0}
     profiles: [traces, observability]
     command: ["--config", "/etc/jaeger/config.yaml"]
     volumes:
@@ -108,7 +113,7 @@ services:
       timeout: 3s
       retries: 6
     deploy:
-      resources: {limits: {memory: 320m}}
+      resources: {limits: {memory: 256m}}
 
   grafana:
     <<: *obs
@@ -121,6 +126,9 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_LOG_LEVEL: warn
+      # Grafana 13 запускает бэкенд каждого встроенного источника отдельным
+      # процессом, неиспользуемые выключены, иначе Grafana упиралась в лимит
+      GF_PLUGINS_DISABLE_PLUGINS: "loki,elasticsearch,mssql,mysql,grafana-postgresql-datasource,influxdb,grafana-pyroscope-datasource,stackdriver,tempo,opentsdb,zipkin,graphite,cloudwatch,grafana-azure-monitor-datasource,grafana-testdata-datasource"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
@@ -137,7 +145,7 @@ services:
       jaeger: {condition: service_healthy}
       prometheus: {condition: service_healthy}
     deploy:
-      resources: {limits: {memory: 320m}}
+      resources: {limits: {memory: 448m}}
 
 volumes:
   vlogs-data:
