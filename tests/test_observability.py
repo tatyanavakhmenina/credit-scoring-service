@@ -18,7 +18,12 @@ from credit_scoring.logging_config import (
 )
 from credit_scoring.pipeline import worker
 from credit_scoring.pipeline.source import publish_with_backoff
-from credit_scoring.telemetry import API_BUCKETS, build_resource, inference_buckets
+from credit_scoring.telemetry import (
+    API_BUCKETS,
+    TASK_BUCKETS,
+    build_resource,
+    inference_buckets,
+)
 from tests.conftest import FakeModel, counter_value, metric_points
 
 tracer = trace.get_tracer(__name__)
@@ -120,6 +125,16 @@ async def test_inference_histogram_uses_configured_buckets(stored, features):
     assert list(point.explicit_bounds) == inference_buckets(
         Settings().inference_delay_seconds
     )
+
+
+async def test_task_latency_counts_from_creation(stored, features):
+    async with TestRabbitBroker(worker.broker) as broker:
+        await broker.publish(_message(features), queue=settings.queue_name)
+
+    (point,) = metric_points("worker.task.latency")
+    assert list(point.explicit_bounds) == TASK_BUCKETS
+    # created_at в сообщении из прошлого, всё попадает в последний бакет
+    assert point.bucket_counts[-1] == point.count
 
 
 async def test_last_failure_goes_to_dlq_with_task_id(

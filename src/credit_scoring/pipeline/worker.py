@@ -4,6 +4,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from faststream import AckPolicy, BaseMiddleware
 from faststream.asgi import AsgiFastStream, make_ping_asgi
@@ -32,6 +33,9 @@ tasks_total = meter.create_counter(
     "worker.tasks", unit="{task}", description="Обработанные доставки по результату"
 )
 inference_duration = meter.create_histogram("worker.inference.duration", unit="s")
+task_latency = meter.create_histogram(
+    "worker.task.latency", unit="s", description="От created_at до записи результата"
+)
 in_progress = meter.create_up_down_counter("worker.tasks.in_progress", unit="{task}")
 redeliveries_total = meter.create_counter("worker.redeliveries", unit="{delivery}")
 
@@ -157,6 +161,7 @@ async def handle_task(task: TaskMessage, message: RabbitMessage) -> None:
                 state.model.info.version,
                 task.created_at,
             )
+        task_latency.record((datetime.now(UTC) - task.created_at).total_seconds())
     except Exception as e:
         if redeliveries(message.headers) >= settings.delivery_limit:
             # Последняя попытка: сообщение уйдёт в DLQ, в БД не должно остаться PENDING.

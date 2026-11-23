@@ -18,6 +18,8 @@ from credit_scoring.config import Settings
 
 # Ответ API: INSERT и publisher confirm за миллисекунды, сверху таймаут публикации 1 с
 API_BUCKETS = [0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5]
+# От создания задачи до записи: под противодавлением это секунды ожидания в очереди
+TASK_BUCKETS = [0.25, 0.5, 1.0, 2.5, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 60.0]
 # inference не бывает быстрее INFERENCE_DELAY_SECONDS, поэтому сетка гуще прямо над ним
 INFERENCE_MULTIPLIERS = [0.5, 1.0, 1.05, 1.1, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0]
 
@@ -34,6 +36,10 @@ def metric_views(settings: Settings) -> list[View]:
             aggregation=ExplicitBucketHistogramAggregation(
                 inference_buckets(settings.inference_delay_seconds)
             ),
+        ),
+        View(
+            instrument_name="worker.task.latency",
+            aggregation=ExplicitBucketHistogramAggregation(TASK_BUCKETS),
         ),
         View(
             instrument_name="api.request.duration",
