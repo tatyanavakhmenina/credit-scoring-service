@@ -21,13 +21,14 @@ from credit_scoring.config import Settings
 API_BUCKETS = [0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5]
 # От создания задачи до записи: под противодавлением это секунды ожидания в очереди
 TASK_BUCKETS = [0.25, 0.5, 1.0, 2.5, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 60.0]
+SHUTDOWN_TIMEOUT_MS = 3000
 # inference не бывает быстрее INFERENCE_DELAY_SECONDS, поэтому сетка гуще прямо над ним
 INFERENCE_MULTIPLIERS = [0.5, 1.0, 1.05, 1.1, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0]
 
 
 def inference_buckets(delay_seconds: float) -> list[float]:
-    base = max(delay_seconds, 0.001)
-    return [round(base * m, 6) for m in INFERENCE_MULTIPLIERS]
+    # Без округления 0.2 * 1.5 = 0.30000000000000004 и такой же le в Prometheus
+    return [round(delay_seconds * m, 6) for m in INFERENCE_MULTIPLIERS]
 
 
 def metric_views(settings: Settings) -> list[View]:
@@ -46,7 +47,7 @@ def metric_views(settings: Settings) -> list[View]:
             instrument_name="api.request.duration",
             aggregation=ExplicitBucketHistogramAggregation(API_BUCKETS),
         ),
-        # Свои метрики уже считают то же самое, а у этих бакеты по умолчанию
+        # Дубли api.request.duration и worker.*, к тому же с бакетами по умолчанию
         View(instrument_name="http.server.*", aggregation=DropAggregation()),
         View(instrument_name="messaging.*", aggregation=DropAggregation()),
     ]
@@ -54,13 +55,13 @@ def metric_views(settings: Settings) -> list[View]:
 
 def build_resource() -> Resource:
     # service.instance.id SDK генерирует сам (UUID на процесс): у реплик после
-    # --scale одинаковое окружение, задать его через env по-разному нельзя.
-    # Версия по умолчанию из пакета, OTEL_RESOURCE_ATTRIBUTES её перекрывает.
+    # --scale одинаковое окружение, задать его через env по-разному нельзя
+    # Версия по умолчанию из пакета, OTEL_RESOURCE_ATTRIBUTES её перекрывает
     return Resource({SERVICE_VERSION: __version__}).merge(Resource.create())
 
 
 def setup_telemetry(settings: Settings) -> None:
-    """Экспорт по OTLP, адрес, семплер и имя сервиса берутся из OTEL_*."""
+    """Экспорт по OTLP, адрес, семплер и имя сервиса берутся из OTEL_*"""
     resource = build_resource()
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
@@ -77,10 +78,8 @@ def setup_telemetry(settings: Settings) -> None:
 
 
 def shutdown_telemetry() -> None:
-    """Отправляет накопленное: без этого источник теряет метрики последних секунд."""
-    tracer_provider = trace.get_tracer_provider()
-    meter_provider = metrics.get_meter_provider()
-    if isinstance(tracer_provider, TracerProvider):
-        tracer_provider.shutdown()
-    if isinstance(meter_provider, MeterProvider):
-        meter_provider.shutdown()
+    """Отправляет накопленное: без этого источник теряет метрики последних секунд"""
+    # Каждая отправка ограничена OTEL_EXPORTER_OTLP_TIMEOUT, без Collector выход
+    # задерживается на секунды
+    trace.get_tracer_provider().shutdown()
+    metrics.get_meter_provider().shutdown(timeout_millis=SHUTDOWN_TIMEOUT_MS)

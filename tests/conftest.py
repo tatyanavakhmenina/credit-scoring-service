@@ -18,7 +18,7 @@ from credit_scoring.main import app
 from credit_scoring.ml.model import ModelInfo
 from credit_scoring.telemetry import metric_views
 
-# Глобальный провайдер ставится один раз за процесс, поэтому здесь, а не в фикстуре
+# Глобальный провайдер ставится один раз за процесс, поэтому на уровне модуля
 SPANS = InMemorySpanExporter()
 METRICS = InMemoryMetricReader()
 _tracer_provider = TracerProvider()
@@ -135,7 +135,7 @@ def spans():
 
 @pytest.fixture
 def records(caplog):
-    """Записи с полями контекста, как их видит обработчик stdout."""
+    """Записи с полями контекста, как их видит обработчик stdout"""
     caplog.handler.addFilter(ContextFilter())
     token = log_context.set({})
     yield caplog

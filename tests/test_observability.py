@@ -159,7 +159,7 @@ async def test_last_failure_goes_to_dlq_with_task_id(
         assert record.levelno == logging.ERROR
         assert record.task_id == message["task_id"]
         assert record.attempt == settings.delivery_limit + 1
-        # Запись сделана внутри спана process, а не после его закрытия
+        # Запись сделана внутри спана process, пока он открыт
         assert record.span_id == trace.format_span_id(process.context.span_id)
     assert failed.exc_info[0] is RuntimeError
     assert process.status.status_code == StatusCode.ERROR

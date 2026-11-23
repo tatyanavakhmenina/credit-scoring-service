@@ -56,7 +56,7 @@ redeliveries_total = meter.create_counter("worker.redeliveries", unit="{delivery
 
 
 def _queue_limit(_options: CallbackOptions) -> list[Observation]:
-    # Глубину считает RabbitMQ, а лимит x-max-length в его метриках не виден.
+    # Глубину считает RabbitMQ, лимит x-max-length в его метриках не виден
     # Нужен для линии лимита на дашборде и для алерта на заполнение
     return [Observation(settings.queue_max_length, {"queue": settings.queue_name})]
 
