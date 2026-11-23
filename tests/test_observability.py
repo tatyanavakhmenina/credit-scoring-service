@@ -23,6 +23,7 @@ from credit_scoring.telemetry import (
     TASK_BUCKETS,
     inference_buckets,
 )
+from experiments.send_poison import send_poison
 from tests.conftest import FakeModel, counter_value, metric_points
 
 tracer = trace.get_tracer(__name__)
@@ -263,3 +264,15 @@ def test_faststream_copy_of_handled_error_is_dropped():
     assert not worker.SkipHandledError().filter(copy)
     assert worker.SkipHandledError().filter(unrelated)
     worker.handled_error.set(None)
+
+
+async def test_poison_script_keeps_one_trace(stored, spans):
+    async with TestRabbitBroker(worker.broker) as broker:
+        with pytest.raises(worker.InvalidTaskError):
+            await send_poison(broker, settings.queue_name)
+
+    finished = spans.get_finished_spans()
+    root = next(s for s in finished if s.name == "poison message")
+    process = next(s for s in finished if s.name.endswith(" process"))
+    assert process.context.trace_id == root.context.trace_id
+    assert process.attributes["task.id"] == root.attributes["task.id"]
