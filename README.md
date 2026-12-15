@@ -514,6 +514,8 @@ docker compose --profile observability --profile agent run --rm agent "что с
 
 Свой `service.name=agent`, логи в stderr в том же JSON, их собирает Vector
 
+В контейнере с TTY Docker сливает stdout и stderr в один поток, поэтому Vector у сервиса `agent` пропускает только JSON, а ответы диалога в хранилище логов не попадают
+
 Трейс на вопрос: `agent.ask` → `llm.chat` (модель, токены на входе и выходе) и `agent.tool` (имя, подтверждено ли)
 
 ### Почему один агент

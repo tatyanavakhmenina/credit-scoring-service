@@ -16,6 +16,10 @@ transforms:
       raw = .message
       . = {"timestamp": .timestamp, "message": raw}
       parsed, err = parse_json(raw)
+      # У агента в stdout ответы диалога, логи только JSON: текст из консоли не логи
+      if service == "agent" && (err != null || !is_object(parsed)) {
+        abort
+      }
       if err == null && is_object(parsed) {
         . = merge(., object!(parsed))
         if !exists(.level) { .level = "INFO" }

@@ -99,7 +99,8 @@ services:
     <<: *app
     profiles: [agent]
     restart: "no"
-    command: python -m credit_scoring.agent
+    # entrypoint, а не command: вопрос из run передаётся аргументом
+    entrypoint: [python, -m, credit_scoring.agent]
     stdin_open: true
     tty: true
     healthcheck: {disable: true}
