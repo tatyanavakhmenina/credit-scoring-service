@@ -141,8 +141,12 @@ class Tools:
 
     async def call(self, name: str, arguments: dict) -> str:
         handler = getattr(self, f"_{name}", None)
-        if name not in {s["function"]["name"] for s in SCHEMAS} or handler is None:
+        schema = next((s for s in SCHEMAS if s["function"]["name"] == name), None)
+        if schema is None or handler is None:
             return _short({"error": f"нет инструмента {name}"})
+        # Маленькие модели добавляют аргументы не из схемы, например count к purge_dlq
+        known = schema["function"]["parameters"]["properties"]
+        arguments = {k: v for k, v in arguments.items() if k in known}
         try:
             return _short(await handler(**arguments))
         except TypeError as e:
@@ -240,8 +244,8 @@ class Tools:
         if not confirm:
             return {
                 "needs_confirmation": True,
-                "plan": f"переложить {count} из {dead['messages']} сообщений DLQ "
-                f"в {work['name']}, свободно мест {free}",
+                "plan": f"переложить из DLQ в {work['name']} сообщений: {count}, "
+                f"всего в DLQ {dead['messages']}, свободно мест {free}",
             }
         moved, returned = 0, 0
         for _ in range(count):
@@ -288,7 +292,7 @@ class Tools:
         if not confirm:
             return {
                 "needs_confirmation": True,
-                "plan": f"удалить {dead['messages']} сообщений DLQ",
+                "plan": f"удалить все сообщения DLQ, сейчас их {dead['messages']}",
             }
         await self._rabbit(
             "DELETE", f"/queues/{VHOST}/{quote(dead['name'], safe='')}/contents"

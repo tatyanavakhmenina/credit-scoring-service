@@ -52,6 +52,7 @@ class FakeLLM:
 
     async def complete(self, messages, tools):
         self.seen.append([dict(m) for m in messages])
+        self.tools = [t["function"]["name"] for t in tools]
         return self.replies.pop(0)
 
 
@@ -134,7 +135,7 @@ async def test_action_needs_user_yes_even_if_model_confirms():
 
     # assert: удаления не было, только план
     assert ("DELETE", "/api/queues/%2F/scoring.tasks.dlq/contents") not in log
-    assert agent.pending == ("purge_dlq", {}, "удалить 2 сообщений DLQ")
+    assert agent.pending == ("purge_dlq", {}, "удалить все сообщения DLQ, сейчас их 2")
 
 
 async def test_action_runs_after_yes():
@@ -290,7 +291,9 @@ async def test_plan_is_printed_by_code_not_model():
     answer = await agent.ask("почисти dlq")
 
     # assert
-    assert "purge_dlq ждёт подтверждения: удалить 2 сообщений DLQ" in answer
+    assert (
+        "purge_dlq ждёт подтверждения: удалить все сообщения DLQ, сейчас их 2" in answer
+    )
 
 
 @pytest.mark.parametrize("reply", ["да, но не удаляй", "давай", "ok", "да нет"])
@@ -324,4 +327,85 @@ async def test_plain_yes_confirms(reply):
     await agent.ask(reply)
 
     # assert
+    assert ("DELETE", "/api/queues/%2F/scoring.tasks.dlq/contents") in log
+
+
+async def test_question_does_not_offer_actions():
+    # arrange
+    llm = FakeLLM([{"content": "в DLQ 2"}])
+    agent = Agent(llm, make_tools(rabbit_transport([])))
+
+    # act
+    await agent.ask("что с DLQ?")
+
+    # assert
+    assert "purge_dlq" not in llm.tools
+    assert "queue_status" in llm.tools
+
+
+async def test_unrequested_action_call_is_refused():
+    # arrange: модель сама вызывает действие на вопросе о состоянии
+    log = []
+    llm = FakeLLM([tool_call("purge_dlq", {}), {"content": "ок"}])
+    agent = Agent(llm, make_tools(rabbit_transport(log)))
+
+    # act
+    await agent.ask("что с DLQ?")
+
+    # assert
+    assert log == []
+    assert agent.pending is None
+    assert "не просил" in llm.seen[1][-1]["content"]
+
+
+async def test_yes_without_plan_is_answered_by_code():
+    # arrange
+    llm = FakeLLM([])
+    agent = Agent(llm, make_tools(rabbit_transport([])))
+
+    # act
+    answer = await agent.ask("да")
+
+    # assert
+    assert answer == "Нет действия, которое ждёт подтверждения"
+    assert llm.seen == []
+
+
+async def test_extra_argument_dropped_and_plan_kept():
+    # arrange: второй вызов с лишним count не должен стереть план первого
+    log = []
+    llm = FakeLLM(
+        [
+            tool_call("purge_dlq", {}),
+            tool_call("purge_dlq", {"count": 5}, call_id="c2"),
+            {"content": "выполнять?"},
+        ]
+    )
+    agent = Agent(llm, make_tools(rabbit_transport(log)))
+
+    # act
+    answer = await agent.ask("очисти dlq")
+
+    # assert
+    name, _, plan = agent.pending
+    assert (name, plan) == ("purge_dlq", "удалить все сообщения DLQ, сейчас их 2")
+    assert "ждёт подтверждения" in answer
+
+
+async def test_code_shows_plan_when_model_writes_call_as_text():
+    # arrange: модель вместо вызова инструмента пишет его текстом
+    log = []
+    llm = FakeLLM(
+        [{"content": '{"name": "purge_dlq", "arguments": {}}'}, {"content": "ок"}]
+    )
+    agent = Agent(llm, make_tools(rabbit_transport(log)))
+
+    # act
+    answer = await agent.ask("очисти DLQ")
+    await agent.ask("да")
+
+    # assert
+    assert (
+        "purge_dlq ждёт подтверждения: удалить все сообщения DLQ, сейчас их 2" in answer
+    )
     assert ("DELETE", "/api/queues/%2F/scoring.tasks.dlq/contents") in log
