@@ -30,6 +30,22 @@ class Settings(BaseSettings):
     source_backoff_initial_seconds: float = 0.05
     source_backoff_max_seconds: float = 2.0
 
+    # Агент (ДЗ6): любой OpenAI-совместимый /chat/completions, шлюз курса или Ollama
+    llm_base_url: str = "http://localhost:11434/v1"
+    llm_api_key: str = ""
+    llm_model: str = "qwen2.5:1.5b"
+    # Первый запрос к Ollama грузит модель в память, на 1.5B это около минуты
+    llm_timeout_seconds: float = 120.0
+    llm_max_tokens: int = 800
+    agent_max_steps: int = 6
+    agent_docs_dir: str = "."
+    agent_docs: str = "README.md,docs/runbook.md"
+    victorialogs_url: str = "http://localhost:9428"
+    prometheus_url: str = "http://localhost:9090"
+    rabbit_mgmt_url: str = "http://localhost:15672"
+    rabbit_mgmt_user: str = "guest"
+    rabbit_mgmt_password: str = "guest"
+
     model_config = SettingsConfigDict(
         env_file=".env", extra="ignore", protected_namespaces=()
     )
