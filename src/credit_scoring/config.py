@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     # Агент (ДЗ6): любой OpenAI-совместимый /chat/completions, шлюз курса или Ollama
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str = ""
-    llm_model: str = "qwen2.5:1.5b"
+    llm_model: str = "qwen2.5:3b"
     # Первый запрос к Ollama грузит модель в память, на 1.5B это около минуты
     llm_timeout_seconds: float = 120.0
     llm_max_tokens: int = 800

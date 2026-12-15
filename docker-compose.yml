@@ -109,7 +109,7 @@ services:
       # Шлюз курса или Ollama на хосте, ключ только в .env
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-qwen2.5:1.5b}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
       VICTORIALOGS_URL: http://victorialogs:9428
       PROMETHEUS_URL: http://prometheus:9090
       RABBIT_MGMT_URL: http://rabbitmq:15672
