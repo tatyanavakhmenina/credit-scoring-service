@@ -30,7 +30,8 @@ DLQ scoring.tasks.dlq) -> воркеры FastStream с моделью из MLflo
 пользователя, выполнять ли
 - если инструмент вернул ошибку, так и скажи"""
 
-YES = re.compile(r"^\s*(да|подтверждаю|выполняй|давай|yes|ok|ок)\b", re.IGNORECASE)
+# Подтверждение - только сообщение целиком: «да, но не удаляй» не подтверждает
+YES = re.compile(r"\s*(да|подтверждаю|yes)\s*[.!]?\s*", re.IGNORECASE)
 # Ниже этого BM25 находит куски по одному общему слову вроде «очередь»
 MIN_DOC_SCORE = 3.0
 DOC_CHARS = 700
@@ -42,18 +43,19 @@ class Agent:
         self.tools = tools
         self.max_steps = max_steps
         self.messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        # План действия, который агент показал и ждёт «да» в следующем сообщении
-        self.pending: tuple[str, dict] | None = None
+        # Действие, его аргументы и план от инструмента ждут «да» следующим сообщением
+        self.pending: tuple[str, dict, str] | None = None
         self._ids = count(1)
 
     async def ask(self, question: str) -> str:
         with tracer.start_as_current_span("agent.ask") as span:
-            approved, self.pending = self.pending if YES.match(question) else None, None
+            approved = self.pending if YES.fullmatch(question) else None
+            self.pending = None
             context = "" if approved else self._docs_context(question)
             span.set_attribute("agent.docs_attached", bool(context))
             self.messages.append({"role": "user", "content": question + context})
             if approved:
-                name, args = approved
+                name, args, _ = approved
                 await self._run_tool(f"confirmed-{next(self._ids)}", name, args, True)
             try:
                 answer = await self._loop()
@@ -61,6 +63,14 @@ class Agent:
                 span.set_status(Status(StatusCode.ERROR, str(e)))
                 logger.exception("agent llm failed")
                 answer = f"LLM недоступна: {e}"
+            if self.pending:
+                # План печатает код, а не модель: пересказ модели могли подменить
+                # текстом из логов, а «да» относится ровно к этому плану
+                name, _, plan = self.pending
+                answer += (
+                    f"\n\nДействие {name} ждёт подтверждения: {plan}\n"
+                    "Выполнить - ответьте одним словом «да»"
+                )
             self.messages.append({"role": "assistant", "content": answer})
             return answer
 
@@ -128,8 +138,20 @@ class Agent:
             span.set_attribute("agent.tool.approved", approved)
             result = await self.tools.call(name, args)
         logger.info("agent tool", extra={"tool": name, "approved": approved})
-        if name in ACTIONS and '"needs_confirmation": true' in result:
-            self.pending = (name, {k: v for k, v in args.items() if k != "confirm"})
+        if name in ACTIONS and not approved:
+            plan = _plan(result)
+            kept = {k: v for k, v in args.items() if k != "confirm"}
+            self.pending = (name, kept, plan) if plan else None
         self.messages.append(
             {"role": "tool", "tool_call_id": call_id, "content": result}
         )
+
+
+def _plan(result: str) -> str | None:
+    try:
+        data = json.loads(result)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict) and data.get("needs_confirmation"):
+        return str(data.get("plan", ""))
+    return None

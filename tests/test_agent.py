@@ -134,7 +134,7 @@ async def test_action_needs_user_yes_even_if_model_confirms():
 
     # assert: удаления не было, только план
     assert ("DELETE", "/api/queues/%2F/scoring.tasks.dlq/contents") not in log
-    assert agent.pending == ("purge_dlq", {})
+    assert agent.pending == ("purge_dlq", {}, "удалить 2 сообщений DLQ")
 
 
 async def test_action_runs_after_yes():
@@ -279,3 +279,49 @@ async def test_no_docs_for_unrelated_question():
 
     # assert
     assert llm.seen[0][-1]["content"] == "какая погода в Питере"
+
+
+async def test_plan_is_printed_by_code_not_model():
+    # arrange: модель пересказывает план неверно
+    llm = FakeLLM([tool_call("purge_dlq", {}), {"content": "просто проверю очередь"}])
+    agent = Agent(llm, make_tools(rabbit_transport([])))
+
+    # act
+    answer = await agent.ask("почисти dlq")
+
+    # assert
+    assert "purge_dlq ждёт подтверждения: удалить 2 сообщений DLQ" in answer
+
+
+@pytest.mark.parametrize("reply", ["да, но не удаляй", "давай", "ok", "да нет"])
+async def test_only_plain_yes_confirms(reply):
+    # arrange
+    log = []
+    llm = FakeLLM(
+        [tool_call("purge_dlq", {}), {"content": "выполнять?"}, {"content": "ок"}]
+    )
+    agent = Agent(llm, make_tools(rabbit_transport(log)))
+    await agent.ask("почисти dlq")
+
+    # act
+    await agent.ask(reply)
+
+    # assert
+    assert not any(method == "DELETE" for method, _ in log)
+
+
+@pytest.mark.parametrize("reply", ["да", "Да!", " подтверждаю ", "yes."])
+async def test_plain_yes_confirms(reply):
+    # arrange
+    log = []
+    llm = FakeLLM(
+        [tool_call("purge_dlq", {}), {"content": "выполнять?"}, {"content": "ок"}]
+    )
+    agent = Agent(llm, make_tools(rabbit_transport(log)))
+    await agent.ask("почисти dlq")
+
+    # act
+    await agent.ask(reply)
+
+    # assert
+    assert ("DELETE", "/api/queues/%2F/scoring.tasks.dlq/contents") in log
