@@ -98,6 +98,11 @@ class TaskMiddleware(BaseMiddleware):
     async def consume_scope(self, call_next, msg):
         delivered_before = redeliveries(msg.headers)
         span = trace.get_current_span()
+        span_context = span.get_span_context()
+        if span_context.is_valid:
+            # Processed FastStream пишет уже вне спана, а по trace_id из записи
+            # в VictoriaLogs открывается трейс задачи
+            bind_log_context(trace_id=trace.format_trace_id(span_context.trace_id))
         span.set_attribute("task.id", msg.correlation_id or "")
         span.set_attribute("messaging.delivery.attempt", delivered_before + 1)
         if delivered_before:
