@@ -3,9 +3,30 @@ from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from opentelemetry import metrics, trace
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
+from credit_scoring.config import settings
+from credit_scoring.logging_config import ContextFilter, log_context
 from credit_scoring.main import app
 from credit_scoring.ml.model import ModelInfo
+from credit_scoring.telemetry import metric_views
+
+# Глобальный провайдер ставится один раз за процесс, поэтому на уровне модуля
+SPANS = InMemorySpanExporter()
+METRICS = InMemoryMetricReader()
+_tracer_provider = TracerProvider()
+_tracer_provider.add_span_processor(SimpleSpanProcessor(SPANS))
+trace.set_tracer_provider(_tracer_provider)
+metrics.set_meter_provider(
+    MeterProvider(metric_readers=[METRICS], views=metric_views(settings))
+)
 
 FEATURES = {
     "limit_bal": 200000,
@@ -91,3 +112,31 @@ async def client():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+def metric_points(name: str) -> list:
+    for resource in METRICS.get_metrics_data().resource_metrics:
+        for scope in resource.scope_metrics:
+            for metric in scope.metrics:
+                if metric.name == name:
+                    return list(metric.data.data_points)
+    return []
+
+
+def counter_value(name: str, **attributes) -> float:
+    return sum(p.value for p in metric_points(name) if dict(p.attributes) == attributes)
+
+
+@pytest.fixture
+def spans():
+    SPANS.clear()
+    return SPANS
+
+
+@pytest.fixture
+def records(caplog):
+    """Записи с полями контекста, как их видит обработчик stdout"""
+    caplog.handler.addFilter(ContextFilter())
+    token = log_context.set({})
+    yield caplog
+    log_context.reset(token)

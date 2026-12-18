@@ -1,0 +1,77 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: pipeline
+    folder: Алерты конвейера
+    # Планировщик Grafana считает правила с шагом 10 с, интервал должен быть кратен
+    interval: 10s
+    rules:
+      # Глубина ходит пилой 160-200: после переполнения quorum-очередь снова
+      # принимает только на 80% лимита, по мгновенному значению алерт сбрасывался бы
+      # на каждом спаде
+      # Поэтому максимум за 30 с, for 1m - "дольше минуты"
+      - uid: queue-almost-full
+        title: Очередь заполнена больше чем на 90%
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: "Очередь {{ $labels.queue }} дольше минуты выше 90% лимита"
+          description: Источник упирается в противодавление, воркеров не хватает
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              # Лимит из метрики воркера, а без живого воркера она пропадает через
+              # 5 мин, поэтому запасное значение 200 - QUEUE_MAX_LENGTH по умолчанию
+              # Имя очереди и запасной лимит при смене .env поменять здесь
+              expr: >-
+                max by (queue) (max_over_time(rabbitmq_detailed_queue_messages{queue="scoring.tasks"}[30s]))
+                / on () group_left ()
+                (max(worker_queue_max_length{queue="scoring.tasks"}) or on () vector(200))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0.9]}
+
+      # Любое сообщение в DLQ - задача потеряна для пользователя, порог 0
+      # Глубина DLQ сама не колеблется, for 30s - два опроса RabbitMQ, отсекает
+      # единичный сбойный замер и всё ещё быстро
+      - uid: dlq-not-empty
+        title: В DLQ есть сообщения
+        condition: C
+        for: 30s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: "В {{ $labels.queue }} {{ $values.A }} сообщений"
+          description: Задачи исчерпали попытки, причина в логах воркера по task_id
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: max by (queue) (rabbitmq_detailed_queue_messages{queue=~".+dlq"})
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}

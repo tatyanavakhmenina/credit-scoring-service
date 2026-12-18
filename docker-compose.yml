@@ -1,3 +1,9 @@
+# Имя проекта фиксировано: по label com.docker.compose.project Vector выбирает контейнеры
+name: mlops-repo
+
+# Стек наблюдаемости подключается профилями: logs, traces, metrics, observability
+include: [observability/compose.yaml]
+
 x-logging: &logging
   driver: json-file
   options: {max-size: 10m, max-file: "3"}
@@ -11,12 +17,24 @@ x-app-env: &app-env
   QUEUE_MAX_LENGTH: ${QUEUE_MAX_LENGTH:-200}
   WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
   INFERENCE_DELAY_SECONDS: ${INFERENCE_DELAY_SECONDS:-0.2}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # Без стека телеметрии экспорт выключен, иначе SDK каждые 5 с пишет ERROR о том,
+  # что Collector недоступен. С профилями traces, metrics, observability - false
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  # Python SDK читает таймаут в секундах (по спецификации миллисекунды), 10 с по
+  # умолчанию задерживали бы остановку сервиса без Collector
+  OTEL_EXPORTER_OTLP_TIMEOUT: ${OTEL_EXPORTER_OTLP_TIMEOUT:-2}
+  OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
+  OTEL_METRIC_EXPORT_INTERVAL: ${OTEL_METRIC_EXPORT_INTERVAL:-5000}
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${DEPLOY_ENV:-dev},service.version=${GIT_SHA:-local}
 
 x-app: &app
   image: credit-scoring-service:local
   restart: unless-stopped
   logging: *logging
-  networks: [backend]
 
 services:
   app:
@@ -24,7 +42,9 @@ services:
     build:
       context: .
       args: {GIT_SHA: "${GIT_SHA:-local}"}
-    environment: *app-env
+    environment:
+      <<: *app-env
+      OTEL_SERVICE_NAME: app
     ports: ["127.0.0.1:${APP_PORT:-8000}:8000"]
     depends_on:
       db: {condition: service_healthy}
@@ -40,6 +60,7 @@ services:
       --no-access-log --timeout-graceful-shutdown 30
     environment:
       <<: *app-env
+      OTEL_SERVICE_NAME: worker
       PREFETCH_COUNT: ${PREFETCH_COUNT:-4}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/healthz', timeout=2)"]
@@ -63,18 +84,20 @@ services:
     healthcheck: {disable: true}
     environment:
       <<: *app-env
+      OTEL_SERVICE_NAME: source
       SOURCE_FILE: /data/credit_default.csv
       SOURCE_BATCH_ID: ${SOURCE_BATCH_ID:-batch-1}
       SOURCE_MAX_TASKS: ${SOURCE_MAX_TASKS:-30000}
     volumes: ["./data:/data:ro"]
     depends_on:
       rabbitmq: {condition: service_healthy}
+    deploy:
+      resources: {limits: {memory: 256m}}
 
   db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine
     restart: unless-stopped
     logging: *logging
-    networks: [backend]
     environment:
       POSTGRES_DB: credit_scoring
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -89,10 +112,9 @@ services:
       resources: {limits: {memory: 512m}}
 
   rabbitmq:
-    image: rabbitmq:4.1-management-alpine
+    image: rabbitmq:4.1.8-management-alpine
     restart: unless-stopped
     logging: *logging
-    networks: [backend]
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
@@ -115,7 +137,6 @@ services:
     image: credit-scoring-mlflow:local
     restart: unless-stopped
     logging: *logging
-    networks: [backend]
     command: ["python", "/bootstrap.py"]
     environment:
       MLFLOW_BACKEND_URI: postgresql+psycopg2://mlflow:${MLFLOW_DB_PASSWORD:-mlflow}@mlflow-db:5432/mlflow
@@ -138,10 +159,9 @@ services:
       resources: {limits: {memory: 1536m}}
 
   mlflow-db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine
     restart: unless-stopped
     logging: *logging
-    networks: [backend]
     environment:
       POSTGRES_DB: mlflow
       POSTGRES_USER: mlflow
@@ -156,10 +176,9 @@ services:
       resources: {limits: {memory: 256m}}
 
   s3:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:${RUSTFS_VERSION:-1.0.6}
     restart: unless-stopped
     logging: *logging
-    networks: [backend]
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-mlflowaccess}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-mlflowsecret123}
@@ -174,9 +193,6 @@ services:
       retries: 12
     deploy:
       resources: {limits: {memory: 512m}}
-
-networks:
-  backend:
 
 volumes:
   db-data:

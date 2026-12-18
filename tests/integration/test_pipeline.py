@@ -19,7 +19,7 @@ from credit_scoring.broker import (
 from credit_scoring.config import Settings
 from credit_scoring.database import create_pool, save_result
 from credit_scoring.main import app
-from credit_scoring.pipeline.source import publish_with_backoff
+from credit_scoring.pipeline.source import Backpressure, publish_with_backoff
 from credit_scoring.schemas import CreditFeatures, TaskMessage
 from tests.conftest import FEATURES
 
@@ -98,7 +98,10 @@ async def test_source_waits_and_publishes_when_space_appears(rabbit, rabbit_url)
         consumer = asyncio.create_task(free_slot())
         task = _task()
         rejections = await publish_with_backoff(
-            lambda: publish_task(rabbit.broker, task, rabbit.cfg), 0.05, 0.2
+            lambda: publish_task(rabbit.broker, task, rabbit.cfg),
+            0.05,
+            0.2,
+            Backpressure(),
         )
         await consumer
 

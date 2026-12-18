@@ -1,0 +1,155 @@
+# Подключается из docker-compose.yml через include, пути относительно этой папки
+# Приложение о хранилищах не знает: логи идут в stdout, трейсы и метрики по OTLP
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
+x-obs: &obs
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  victorialogs:
+    <<: *obs
+    build:
+      context: ./victorialogs
+      args: {VICTORIALOGS_VERSION: "${VICTORIALOGS_VERSION:-v1.54.0}"}
+    image: credit-scoring-victorialogs:${VICTORIALOGS_VERSION:-v1.54.0}
+    profiles: [logs, observability]
+    command:
+      - -storageDataPath=/vlogs
+      - -retentionPeriod=2d
+      - -loggerLevel=WARN
+    ports: ["127.0.0.1:${VICTORIALOGS_PORT:-9428}:9428"]
+    volumes: [vlogs-data:/vlogs]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9428/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    deploy:
+      resources: {limits: {memory: 128m}}
+
+  vector:
+    <<: *obs
+    image: timberio/vector:${VECTOR_VERSION:-0.62.0-alpine}
+    profiles: [logs, observability]
+    command: ["--config", "/etc/vector/vector.yaml"]
+    environment:
+      DEPLOY_ENV: ${DEPLOY_ENV:-dev}
+      VECTOR_LOG: warn
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./log-agent/vector.yaml:/etc/vector/vector.yaml:ro
+      - vector-data:/var/lib/vector
+    depends_on:
+      victorialogs: {condition: service_healthy}
+    deploy:
+      resources: {limits: {memory: 128m}}
+
+  otel-collector:
+    <<: *obs
+    image: otel/opentelemetry-collector-contrib:${OTELCOL_VERSION:-0.165.0}
+    profiles: [traces, metrics, observability]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    ports:
+      - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
+    deploy:
+      resources: {limits: {memory: 192m}}
+
+  # Том badger создаётся от root, а Jaeger работает от uid 10001
+  jaeger-init:
+    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.20.0}
+    profiles: [traces, observability]
+    user: root
+    entrypoint: ["chown", "-R", "10001:10001", "/badger"]
+    volumes: [jaeger-data:/badger]
+    deploy:
+      resources: {limits: {memory: 32m}}
+
+  jaeger:
+    <<: *obs
+    # С 2.21 Jaeger убрал HTTP API /api/services и поиск трейсов, через которые
+    # работает источник Jaeger в Grafana, поэтому 2.20
+    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.20.0}
+    profiles: [traces, observability]
+    command: ["--config", "/etc/jaeger/config.yaml"]
+    volumes:
+      - ./jaeger.yaml:/etc/jaeger/config.yaml:ro
+      - jaeger-data:/badger
+    ports: ["127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"]
+    environment:
+      # Go без лимита не видит ограничение контейнера и откладывает GC до OOM
+      GOMEMLIMIT: 280MiB
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:13133/status"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    depends_on:
+      jaeger-init: {condition: service_completed_successfully}
+    deploy:
+      resources: {limits: {memory: 320m}}
+
+  prometheus:
+    <<: *obs
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.16.0-busybox}
+    profiles: [metrics, observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --web.enable-otlp-receiver
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    deploy:
+      resources: {limits: {memory: 256m}}
+
+  grafana:
+    <<: *obs
+    image: grafana/grafana:${GRAFANA_VERSION:-13.2.6}
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_PLUGINS_PREINSTALL_SYNC: victoriametrics-logs-datasource@${VICTORIALOGS_PLUGIN_VERSION:-0.34.0}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_LOG_LEVEL: warn
+      # Grafana 13 запускает бэкенд каждого встроенного источника отдельным
+      # процессом, неиспользуемые выключены, иначе Grafana упиралась в лимит
+      GF_PLUGINS_DISABLE_PLUGINS: "loki,elasticsearch,mssql,mysql,grafana-postgresql-datasource,influxdb,grafana-pyroscope-datasource,stackdriver,tempo,opentsdb,zipkin,graphite,cloudwatch,grafana-azure-monitor-datasource,grafana-testdata-datasource"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      victorialogs: {condition: service_healthy}
+      jaeger: {condition: service_healthy}
+      prometheus: {condition: service_healthy}
+    deploy:
+      resources: {limits: {memory: 448m}}
+
+volumes:
+  vlogs-data:
+  vector-data:
+  jaeger-data:
+  prometheus-data:
+  grafana-data:

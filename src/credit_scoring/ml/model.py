@@ -49,5 +49,8 @@ def load_model(settings: Settings) -> ScoringModel:
         run_id=version.run_id,
         threshold=float(version.tags.get("threshold", 0.5)),
     )
-    logger.info("model loaded", extra={"model_uri": uri, "version": info.version})
+    logger.info(
+        "model loaded",
+        extra={"model_uri": uri, "alias": info.alias, "version": info.version},
+    )
     return ScoringModel(pipeline, info)
