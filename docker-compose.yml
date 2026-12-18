@@ -94,6 +94,39 @@ services:
     deploy:
       resources: {limits: {memory: 256m}}
 
+  # ДЗ6: ops-агент, диалог в консоли: docker compose --profile agent run --rm agent
+  agent:
+    <<: *app
+    profiles: [agent]
+    restart: "no"
+    # entrypoint, а не command: вопрос из run передаётся аргументом
+    entrypoint: [python, -m, credit_scoring.agent]
+    stdin_open: true
+    tty: true
+    healthcheck: {disable: true}
+    environment:
+      <<: *app-env
+      OTEL_SERVICE_NAME: agent
+      # Шлюз курса или Ollama на хосте, ключ только в .env
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+      VICTORIALOGS_URL: http://victorialogs:9428
+      PROMETHEUS_URL: http://prometheus:9090
+      RABBIT_MGMT_URL: http://rabbitmq:15672
+      RABBIT_MGMT_USER: ${RABBITMQ_USER:-guest}
+      RABBIT_MGMT_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
+      AGENT_DOCS_DIR: /knowledge
+    volumes:
+      - ./README.md:/knowledge/README.md:ro
+      - ./docs:/knowledge/docs:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      db: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    deploy:
+      resources: {limits: {memory: 256m}}
+
   db:
     image: postgres:17.12-alpine
     restart: unless-stopped
